@@ -235,6 +235,9 @@ class DDVirtualDriveTests(unittest.TestCase):
                     f"{letter}:",
                     "--vfs-cache-mode", "full",
                     "--vfs-write-back", "1s",
+                    "--file-perms", "0777",
+                    "--dir-perms", "0777",
+                    "-o", "FileSecurity=D:P(A;;FA;;;WD)",
                     f"--cache-dir={cache_dir}",
                     "--volname", "DDVD_Test",
                     "--no-console",
@@ -268,6 +271,16 @@ class DDVirtualDriveTests(unittest.TestCase):
                 res = subprocess.run(["cmd", "/c", str(bat)], capture_output=True, text=True, timeout=10)
                 self.assertEqual(res.returncode, 0)
                 self.assertIn("NATIVE_APP_OK", res.stdout)
+
+                # Also verify native Win32 .exe execution directly from virtual drive
+                exe_src = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "whoami.exe"
+                if exe_src.exists():
+                    exe_dst = app_dir / "native_whoami.exe"
+                    shutil.copy2(exe_src, exe_dst)
+                    exe_res = subprocess.run([str(exe_dst)], capture_output=True, text=True, timeout=10)
+                    self.assertEqual(exe_res.returncode, 0)
+                    self.assertTrue(len(exe_res.stdout.strip()) > 0)
+                    exe_dst.unlink()
 
                 copied = app_dir / "hello_copy.cmd"
                 shutil.copy2(bat, copied)
