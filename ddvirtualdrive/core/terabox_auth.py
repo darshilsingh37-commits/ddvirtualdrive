@@ -52,6 +52,16 @@ def _cdp_get_browser_cookies(ws_url: str) -> list[dict]:
                 return msg.get("result", {}).get("cookies", [])
 
 
+def _cdp_close_browser(ws_url: str) -> None:
+    if not ws_url:
+        return
+    try:
+        with ws_connect(ws_url, open_timeout=2) as ws:
+            ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+    except Exception:
+        pass
+
+
 def parse_cookie_input(raw_input: str) -> tuple[str, str]:
     """Extract (ndus, full_cookie_header) from raw ndus token or full Cookie string."""
     text = raw_input.strip()
@@ -105,25 +115,28 @@ def login_terabox_via_browser(
         "--no-default-browser-check",
         "--app=https://www.terabox.com/main",
     ]
+    if "msedge" in os.path.basename(browser).lower():
+        cmd.append("--edge-skip-compat-layer-relaunch")
 
     if status_cb:
         status_cb("Opening TeraBox login window… Sign in to your account.")
     log.info("Launching TeraBox auth browser: %s on CDP port %d", browser, port)
 
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.time() + timeout_sec
+    start_ts = time.time()
+    deadline = start_ts + timeout_sec
     found_ndus = ""
     found_domain = "https://www.terabox.com"
     found_cookie_header = ""
     verify_attempts = 0
     last_verify_err = ""
-    cdp_connected_logged = False
+    cdp_connected = False
+    cdp_misses = 0
+    last_browser_ws = ""
     info: dict = {}
 
     try:
         while time.time() < deadline:
-            if proc.poll() is not None:
-                raise RuntimeError("Browser window was closed before login completed.")
             time.sleep(1.0)
 
             browser_ws = None
@@ -131,14 +144,23 @@ def login_terabox_via_browser(
                 ver = requests.get(f"http://127.0.0.1:{port}/json/version", timeout=2).json()
                 browser_ws = ver.get("webSocketDebuggerUrl")
             except Exception:
-                continue
+                browser_ws = None
 
             if not browser_ws:
+                cdp_misses += 1
+                # Edge may relaunch a child process on startup; only treat as closed
+                # once CDP stops responding after having connected (or process exited).
+                if cdp_connected and cdp_misses >= 3:
+                    raise RuntimeError("Browser window was closed before login completed.")
+                if not cdp_connected and proc.poll() is not None and (time.time() - start_ts) > 6.0 and cdp_misses >= 5:
+                    raise RuntimeError("Browser window was closed before login completed.")
                 continue
 
-            if not cdp_connected_logged:
+            cdp_misses = 0
+            last_browser_ws = browser_ws
+            if not cdp_connected:
                 log.info("Connected to Edge CDP on port %d", port)
-                cdp_connected_logged = True
+                cdp_connected = True
 
             try:
                 targets = requests.get(f"http://127.0.0.1:{port}/json/list", timeout=2).json()
@@ -205,9 +227,10 @@ def login_terabox_via_browser(
             "used_bytes": str(info["quota"]["used"]),
         }
     finally:
+        _cdp_close_browser(last_browser_ws)
         try:
             proc.terminate()
-            proc.wait(timeout=3)
+            proc.wait(timeout=2)
         except Exception:
             try:
                 proc.kill()
