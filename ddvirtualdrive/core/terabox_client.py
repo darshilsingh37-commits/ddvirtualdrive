@@ -374,34 +374,64 @@ class TeraBoxClient:
             raise
 
     # ── Streaming Downloads (Range-capable) ─────────────────────────────
-    def get_dlink(self, tf: TeraFile, force_refresh: bool = False) -> str:
+    def get_download_urls(self, tf: TeraFile, force_refresh: bool = False) -> list[str]:
         now = time.time()
-        if not force_refresh and tf.fs_id:
+        cache_key = tf.fs_id or hash(tf.path)
+        if not force_refresh:
             with self._lock:
-                cached = self._dlink_cache.get(tf.fs_id)
-                if cached and (now - cached[0]) < self._dlink_cache_ttl:
-                    return cached[1]
-            if tf.dlink:
-                with self._lock:
-                    self._dlink_cache[tf.fs_id] = (now, tf.dlink)
-                return tf.dlink
+                cached = self._dlink_cache.get(cache_key)
+                if cached and (now - cached[0]) < 600.0:
+                    return list(cached[1]) if isinstance(cached[1], list) else [cached[1]]
 
-        data = self._api_request(
-            "GET",
-            "/api/filemetas",
-            params={
-                "dlink": "1",
-                "blocks": "0",
-                "fsids": json.dumps([tf.fs_id]),
-            },
-        )
-        info = data.get("info") or []
-        if not info or not info[0].get("dlink"):
+        urls: list[str] = []
+        # Primary: PCS locatedownload returns regional CDN mirrors (e.g. kul-ddata.1024terabox.com)
+        try:
+            r = self.session.get(
+                f"{self.base_url}/rest/2.0/pcs/file",
+                params={
+                    **self._common_params(),
+                    "method": "locatedownload",
+                    "path": tf.path,
+                },
+                headers=self._headers(),
+                timeout=15,
+            )
+            if r.status_code == 200:
+                payload = r.json()
+                for entry in payload.get("urls") or []:
+                    u = entry.get("url") if isinstance(entry, dict) else str(entry)
+                    if u:
+                        urls.append(str(u))
+        except Exception as exc:
+            log.debug("locatedownload failed for %s: %s", tf.path, exc)
+
+        # Fallback: filemetas using target=[path]
+        if not urls:
+            try:
+                data = self._api_request(
+                    "GET",
+                    "/api/filemetas",
+                    params={
+                        "dlink": "1",
+                        "blocks": "0",
+                        "target": json.dumps([tf.path]),
+                    },
+                )
+                info = data.get("info") or []
+                if info and info[0].get("dlink"):
+                    urls.append(str(info[0]["dlink"]))
+            except Exception as exc:
+                log.debug("filemetas target fallback failed for %s: %s", tf.path, exc)
+
+        if not urls and tf.dlink:
+            urls.append(tf.dlink)
+
+        if not urls:
             raise TeraBoxError(f"No download link returned for {tf.path}")
-        dlink = str(info[0]["dlink"])
+
         with self._lock:
-            self._dlink_cache[tf.fs_id] = (now, dlink)
-        return dlink
+            self._dlink_cache[cache_key] = (now, urls)  # type: ignore[assignment]
+        return urls
 
     def open_download_stream(
         self,
@@ -410,8 +440,9 @@ class TeraBoxClient:
         end: int | None = None,
     ) -> requests.Response:
         """Open a streaming HTTP response for the given byte range."""
+        last_err: Exception | None = None
         for force in (False, True):
-            dlink = self.get_dlink(tf, force_refresh=force)
+            urls = self.get_download_urls(tf, force_refresh=force)
             headers = {
                 "User-Agent": DEFAULT_UA,
                 "Referer": f"{self.base_url}/main",
@@ -420,20 +451,25 @@ class TeraBoxClient:
                 end_part = "" if end is None else str(end)
                 headers["Range"] = f"bytes={start}-{end_part}"
 
-            resp = self.session.get(
-                dlink,
-                headers=headers,
-                stream=True,
-                timeout=(15, 60),
-                allow_redirects=True,
-            )
-            if resp.status_code in (200, 206):
-                return resp
-            resp.close()
-            if resp.status_code not in (401, 403, 410) or force:
-                raise TeraBoxError(f"Download failed HTTP {resp.status_code} for {tf.path}")
+            for u in urls:
+                try:
+                    resp = self.session.get(
+                        u,
+                        headers=headers,
+                        stream=True,
+                        timeout=(10, 45),
+                        allow_redirects=True,
+                    )
+                    if resp.status_code in (200, 206):
+                        return resp
+                    status = resp.status_code
+                    resp.close()
+                    last_err = TeraBoxError(f"HTTP {status} from {u}")
+                except Exception as exc:
+                    last_err = exc
+                    log.debug("Download mirror %s failed: %s", u.split("/")[2] if "/" in u else u, exc)
 
-        raise TeraBoxError(f"Failed to stream {tf.path}")
+        raise TeraBoxError(f"Failed to stream {tf.path}: {last_err}")
 
     # ── Chunked Uploads ─────────────────────────────────────────────────
     def _locate_upload_host(self, upload_id: str = "") -> str:
@@ -451,16 +487,23 @@ class TeraBoxClient:
                 timeout=15,
             )
             data = r.json()
-            servers = data.get("servers") or []
-            for s in servers:
-                srv = s.get("server") if isinstance(s, dict) else str(s)
-                if srv:
-                    if not srv.startswith("http"):
-                        srv = f"https://{srv}"
-                    self._upload_host = srv.rstrip("/")
-                    return self._upload_host
+            candidates: list[str] = []
+            if data.get("host"):
+                candidates.append(str(data["host"]))
+            for key in ("server", "servers"):
+                for s in data.get(key) or []:
+                    srv = s.get("server") if isinstance(s, dict) else str(s)
+                    if srv:
+                        candidates.append(str(srv))
+            for srv in candidates:
+                if not srv.startswith("http"):
+                    srv = f"https://{srv}"
+                self._upload_host = srv.rstrip("/")
+                return self._upload_host
         except Exception as exc:
             log.debug("locateupload fallback: %s", exc)
+        if "1024terabox.com" in self.base_url:
+            return "https://c-jp.1024terabox.com"
         return self._upload_host
 
     def upload_file(self, local_path: str | os.PathLike[str], remote_path: str) -> TeraFile:
