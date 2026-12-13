@@ -53,8 +53,9 @@ def main() -> None:
 
     mutex_handle = None
     if sys.platform == "win32":
-        mutex_handle = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\DDVirtualDrive_Instance_Mutex")
-        if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        mutex_handle = kernel32.CreateMutexW(None, False, "Local\\DDVirtualDrive_Instance_Mutex")
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
             if _notify_existing_instance():
                 return
 
@@ -63,7 +64,7 @@ def main() -> None:
         app.mainloop()
     finally:
         if mutex_handle and sys.platform == "win32":
-            ctypes.windll.kernel32.CloseHandle(mutex_handle)
+            kernel32.CloseHandle(mutex_handle)
 
 
 if __name__ == "__main__":

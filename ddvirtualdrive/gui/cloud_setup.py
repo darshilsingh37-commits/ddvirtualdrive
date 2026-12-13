@@ -200,7 +200,7 @@ class CloudSetupView(ctk.CTkFrame):
         self.dyn_entries.clear()
 
         if key == "terabox":
-            ctk.CTkButton(
+            self.btn_browser_login = ctk.CTkButton(
                 self.fields_frame,
                 text="Sign in with TeraBox Browser (Recommended)",
                 font=(theme.FONT_MAIN, 13, "bold"),
@@ -209,7 +209,8 @@ class CloudSetupView(ctk.CTkFrame):
                 hover_color="#22d3ee",
                 height=38,
                 command=self._on_terabox_browser_login,
-            ).pack(fill="x", pady=(4, 10))
+            )
+            self.btn_browser_login.pack(fill="x", pady=(4, 10))
 
             ctk.CTkLabel(
                 self.fields_frame,
@@ -314,6 +315,8 @@ class CloudSetupView(ctk.CTkFrame):
             return
         name, letter, auto_mount = parsed
         self.btn_submit.configure(state="disabled")
+        if hasattr(self, "btn_browser_login"):
+            self.btn_browser_login.configure(state="disabled")
         self._set_feedback("Opening TeraBox browser sign-in window…", pending=True)
 
         def worker():
@@ -417,6 +420,8 @@ class CloudSetupView(ctk.CTkFrame):
 
     def _finish_connect(self, ok: bool, msg: str) -> None:
         self.btn_submit.configure(state="normal")
+        if hasattr(self, "btn_browser_login") and self.btn_browser_login.winfo_exists():
+            self.btn_browser_login.configure(state="normal")
         self._set_feedback(msg, error=not ok)
         self._refresh_drives_list()
         if self.on_drives_changed:

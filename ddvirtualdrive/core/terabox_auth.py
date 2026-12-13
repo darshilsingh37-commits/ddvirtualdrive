@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -15,7 +14,7 @@ import urllib.parse
 from typing import Callable
 
 import requests
-import websockets
+from websockets.sync.client import connect as ws_connect
 
 from ddvirtualdrive.core.terabox_client import TeraBoxClient
 
@@ -43,11 +42,11 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-async def _cdp_get_browser_cookies(ws_url: str) -> list[dict]:
-    async with websockets.connect(ws_url, max_size=8 * 1024 * 1024, open_timeout=5) as ws:
-        await ws.send(json.dumps({"id": 1, "method": "Storage.getCookies"}))
+def _cdp_get_browser_cookies(ws_url: str) -> list[dict]:
+    with ws_connect(ws_url, max_size=8 * 1024 * 1024, open_timeout=5) as ws:
+        ws.send(json.dumps({"id": 1, "method": "Storage.getCookies"}))
         while True:
-            raw = await ws.recv()
+            raw = ws.recv(timeout=5)
             msg = json.loads(raw)
             if msg.get("id") == 1:
                 return msg.get("result", {}).get("cookies", [])
@@ -86,7 +85,7 @@ def verify_terabox_credentials(
 
 def login_terabox_via_browser(
     status_cb: Callable[[str], None] | None = None,
-    timeout_sec: int = 300,
+    timeout_sec: int = 600,
 ) -> dict[str, str]:
     """Launch Edge/Chrome app window for user to sign into TeraBox, then capture session cookies."""
     browser = find_chromium_browser()
@@ -104,7 +103,6 @@ def login_terabox_via_browser(
         f"--user-data-dir={profile_dir}",
         "--no-first-run",
         "--no-default-browser-check",
-        "--disable-blink-features=AutomationControlled",
         "--app=https://www.terabox.com/main",
     ]
 
@@ -119,21 +117,28 @@ def login_terabox_via_browser(
     found_cookie_header = ""
     verify_attempts = 0
     last_verify_err = ""
+    cdp_connected_logged = False
     info: dict = {}
 
     try:
         while time.time() < deadline:
             if proc.poll() is not None:
                 raise RuntimeError("Browser window was closed before login completed.")
-            time.sleep(1.2)
+            time.sleep(1.0)
 
             browser_ws = None
             try:
                 ver = requests.get(f"http://127.0.0.1:{port}/json/version", timeout=2).json()
                 browser_ws = ver.get("webSocketDebuggerUrl")
-            except Exception as exc:
-                log.debug("Waiting for browser CDP version endpoint: %s", exc)
+            except Exception:
                 continue
+
+            if not browser_ws:
+                continue
+
+            if not cdp_connected_logged:
+                log.info("Connected to Edge CDP on port %d", port)
+                cdp_connected_logged = True
 
             try:
                 targets = requests.get(f"http://127.0.0.1:{port}/json/list", timeout=2).json()
@@ -147,11 +152,8 @@ def login_terabox_via_browser(
             except Exception:
                 pass
 
-            if not browser_ws:
-                continue
-
             try:
-                cookies = asyncio.run(_cdp_get_browser_cookies(browser_ws))
+                cookies = _cdp_get_browser_cookies(browser_ws)
             except Exception as exc:
                 log.warning("CDP Storage.getCookies error: %s", exc)
                 continue
@@ -163,7 +165,6 @@ def login_terabox_via_browser(
             ndus_cookie = next((c for c in tb_cookies if c.get("name") == "ndus" and c.get("value")), None)
             if ndus_cookie:
                 candidate_ndus = ndus_cookie["value"]
-                # Keep one cookie per name, preferring the active host/domain
                 cookie_map: dict[str, str] = {}
                 for c in tb_cookies:
                     if c.get("name") and c.get("value"):
@@ -171,6 +172,7 @@ def login_terabox_via_browser(
                 cookie_map["ndus"] = candidate_ndus
                 candidate_hdr = "; ".join(f"{k}={v}" for k, v in cookie_map.items())
 
+                log.info("Detected ndus cookie on domain %s; verifying session...", found_domain)
                 if status_cb:
                     status_cb("Login detected! Verifying TeraBox session…")
 
@@ -179,6 +181,7 @@ def login_terabox_via_browser(
                     found_ndus = candidate_ndus
                     found_cookie_header = candidate_hdr
                     found_domain = info.get("domain", found_domain)
+                    log.info("TeraBox session verified on %s", found_domain)
                     break
                 except Exception as exc:
                     verify_attempts += 1
