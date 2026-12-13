@@ -123,9 +123,9 @@ class SettingsView(ctk.CTkFrame):
         ctk.CTkLabel(c3, text="VFS Streaming & App Preset", font=(theme.FONT_MAIN, 15, "bold"), text_color=theme.TEXT_TITLE).pack(anchor="w", padx=18, pady=(14, 6))
         self.preset_var = ctk.StringVar(value=self.cfg.get("preset", "balanced"))
         for mode, title in [
-            ("performance", "ULTRA (128 MB Chunks, 512 MB Read-Ahead) — Best for large apps & games"),
-            ("balanced", "BALANCED (64 MB Chunks, 256 MB Read-Ahead) — Recommended"),
-            ("saver", "LOW DISK (32 MB Chunks, 128 MB Read-Ahead) — Minimal RAM/disk usage"),
+            ("performance", "ULTRA (32 MB Chunks, 128 MB Read-Ahead) — Best for large apps & games"),
+            ("balanced", "BALANCED (16 MB Chunks, 64 MB Read-Ahead) — Recommended"),
+            ("saver", "LOW DISK (8 MB Chunks, 32 MB Read-Ahead) — Minimal RAM/disk usage"),
         ]:
             ctk.CTkRadioButton(
                 c3,
@@ -215,17 +215,17 @@ class SettingsView(ctk.CTkFrame):
         preset = self.preset_var.get()
         self.cfg.set("preset", preset)
         if preset == "performance":
-            self.cfg.set("chunk_size_mb", 128)
-            self.cfg.set("read_ahead_mb", 512)
-            self.cfg.set("buffer_size_mb", 256)
-        elif preset == "saver":
             self.cfg.set("chunk_size_mb", 32)
             self.cfg.set("read_ahead_mb", 128)
-            self.cfg.set("buffer_size_mb", 64)
+            self.cfg.set("buffer_size_mb", 32)
+        elif preset == "saver":
+            self.cfg.set("chunk_size_mb", 8)
+            self.cfg.set("read_ahead_mb", 32)
+            self.cfg.set("buffer_size_mb", 8)
         else:
-            self.cfg.set("chunk_size_mb", 64)
-            self.cfg.set("read_ahead_mb", 256)
-            self.cfg.set("buffer_size_mb", 128)
+            self.cfg.set("chunk_size_mb", 16)
+            self.cfg.set("read_ahead_mb", 64)
+            self.cfg.set("buffer_size_mb", 16)
         self.cfg.save()
 
         if ok_st:

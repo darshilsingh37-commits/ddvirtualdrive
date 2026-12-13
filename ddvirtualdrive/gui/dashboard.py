@@ -43,6 +43,9 @@ class DashboardView(ctk.CTkFrame):
         self._quota_cache: dict[str, dict[str, int]] = {}
         self._drive_widgets: dict[str, dict] = {}
         self._rendered_keys: tuple[str, ...] = ()
+        self._cached_winfsp_ok: bool | None = None
+        self._cached_rclone_ver: str = ""
+        self._env_tick: int = 0
 
         self._build_ui()
         self.refresh_drives_list()
@@ -370,7 +373,21 @@ class DashboardView(ctk.CTkFrame):
         self.env_badge.configure(text=f"● {msg}", text_color=theme.ACCENT_GREEN if ok else theme.ACCENT_RED)
 
     def _refresh_stats(self) -> None:
-        winfsp_ok = is_winfsp_installed()
+        # Pause expensive UI updates while hidden in system tray
+        try:
+            if not self.winfo_viewable():
+                self.after(3000, self._refresh_stats)
+                return
+        except Exception:
+            pass
+
+        self._env_tick += 1
+        if self._cached_winfsp_ok is None or (not self._cached_winfsp_ok and self._env_tick % 10 == 0):
+            self._cached_winfsp_ok = is_winfsp_installed()
+        if not self._cached_rclone_ver and self.mount_mgr.rclone.is_installed:
+            self._cached_rclone_ver = self.mount_mgr.rclone.get_version()
+
+        winfsp_ok = bool(self._cached_winfsp_ok)
         rclone_ok = self.mount_mgr.rclone.is_installed
         if not winfsp_ok:
             self.env_badge.configure(text="● WinFsp Driver Missing (Required for virtual drives)", text_color=theme.ACCENT_YELLOW)
@@ -379,7 +396,7 @@ class DashboardView(ctk.CTkFrame):
         else:
             if self.btn_winfsp.winfo_ismapped():
                 self.btn_winfsp.pack_forget()
-            r_txt = f"rclone {self.mount_mgr.rclone.get_version()}" if rclone_ok else "rclone auto-ready"
+            r_txt = f"rclone {self._cached_rclone_ver}" if rclone_ok else "rclone auto-ready"
             self.env_badge.configure(text=f"● WinFsp Ready  •  {r_txt}", text_color=theme.ACCENT_GREEN)
 
         self.refresh_drives_list()
@@ -424,4 +441,4 @@ class DashboardView(ctk.CTkFrame):
         self.cache_card.val_lbl.configure(text=f"{used_gb:.2f} GB")
         self.cache_card.sub_lbl.configure(text=f"Limit: {max_gb} GB ({stats.cache_used_percent:.0f}% used)")
 
-        self.after(1000, self._refresh_stats)
+        self.after(1500, self._refresh_stats)

@@ -86,25 +86,32 @@ class TeraBoxClient:
         self._upload_host = "https://c-jp.terabox.com"
 
         self._lock = threading.RLock()
+        self._local = threading.local()
         self._dir_cache: dict[str, tuple[float, dict[str, TeraFile]]] = {}
-        self._dir_cache_ttl = 8.0
+        self._dir_cache_ttl = 30.0
         self._dlink_cache: dict[int, tuple[float, str]] = {}
         self._dlink_cache_ttl = 900.0  # 15 min
 
-        self.session = requests.Session()
-        self.session.headers.update({"User-Agent": DEFAULT_UA})
-        self._apply_cookies()
+    @property
+    def session(self) -> requests.Session:
+        """Return a thread-local keep-alive Session so concurrent WebDAV workers never contend."""
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update({"User-Agent": DEFAULT_UA})
+            if self.cookie_header:
+                for part in self.cookie_header.split(";"):
+                    if "=" in part:
+                        k, v = part.strip().split("=", 1)
+                        if k and v:
+                            sess.cookies.set(k.strip(), v.strip())
+            if self.ndus:
+                sess.cookies.set("ndus", self.ndus)
+            self._local.session = sess
+        return sess
 
     def _apply_cookies(self) -> None:
-        self.session.cookies.clear()
-        if self.cookie_header:
-            for part in self.cookie_header.split(";"):
-                if "=" in part:
-                    k, v = part.strip().split("=", 1)
-                    if k and v:
-                        self.session.cookies.set(k.strip(), v.strip())
-        if self.ndus:
-            self.session.cookies.set("ndus", self.ndus)
+        self._local = threading.local()
 
     def _headers(self, referer: str | None = None) -> dict[str, str]:
         return {

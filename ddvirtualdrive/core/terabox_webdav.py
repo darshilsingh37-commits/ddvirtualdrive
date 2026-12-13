@@ -430,7 +430,7 @@ class TeraBoxDAVProvider(DAVProvider):
         now = time.time()
         with self._lock:
             cached = self._quota_cache.get(account_key)
-            if cached and (now - cached[0]) < 30.0:
+            if cached and (now - cached[0]) < 120.0:
                 return cached[1]
             client = self._clients.get(account_key)
         if not client:
@@ -441,7 +441,7 @@ class TeraBoxDAVProvider(DAVProvider):
                 self._quota_cache[account_key] = (now, q)
             return q
         except Exception:
-            return None
+            return cached[1] if cached else None
 
     def get_resource_inst(self, path: str, environ: dict):
         acct, tb_path = _split_mount_path(path)
@@ -498,12 +498,12 @@ class TeraBoxWebDAVServer:
                 "provider_mapping": {"/": self.provider},
                 "simple_dc": {"user_mapping": {"*": True}},
                 "http_authenticator": {"domain_controller": None},
-                "verbose": 1,
+                "verbose": 0,
                 "dir_browser": {"enable": False},
                 "hotfixes": {"re_encode_path_info": False},
             }
             app = WsgiDAVApp(config)
-            self._server = wsgi.Server(("127.0.0.1", port), app, numthreads=16)
+            self._server = wsgi.Server(("127.0.0.1", port), app, numthreads=24)
             self._port = port
             self._thread = threading.Thread(
                 target=self._server.start,

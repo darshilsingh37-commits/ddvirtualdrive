@@ -92,9 +92,12 @@ class PerformanceMonitor:
         cached_bytes = self._get_cache_size()
 
         while not self._stop_event.is_set():
-            self._stop_event.wait(1.0)
+            self._stop_event.wait(2.0)
             if self._stop_event.is_set():
                 break
+
+            if not self.mount_mgr.is_any_mounted():
+                continue
 
             now = time.time()
             elapsed = max(0.1, now - self._last_sample_time)
@@ -119,7 +122,7 @@ class PerformanceMonitor:
             cloud_mbps = rc["speed_bps"] / (1024 * 1024)
 
             cache_tick += 1
-            if cache_tick >= 5:
+            if cache_tick >= 15:
                 cached_bytes = self._get_cache_size()
                 cache_tick = 0
 

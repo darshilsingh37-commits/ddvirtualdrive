@@ -34,8 +34,9 @@ class ActiveMount:
     name: str
     drive_letter: str
     provider: str
-    proc: subprocess.Popen[str]
+    proc: subprocess.Popen
     rc_port: int
+    log_path: str
     started_at: float
 
 
@@ -177,10 +178,19 @@ class DriveMountManager:
 
         cache_dir = str(self.cfg.get_cache_dir() / name)
         os.makedirs(cache_dir, exist_ok=True)
+        log_dir = self.cfg.appdata_dir() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        rclone_log = str(log_dir / f"rclone_{name}.log")
+        try:
+            if os.path.exists(rclone_log) and os.path.getsize(rclone_log) > 2 * 1024 * 1024:
+                os.remove(rclone_log)
+        except OSError:
+            pass
+
         cache_gb = int(self.cfg.get("cache_size_gb", 50))
-        chunk_mb = int(self.cfg.get("chunk_size_mb", 64))
-        ahead_mb = int(self.cfg.get("read_ahead_mb", 256))
-        buf_mb = int(self.cfg.get("buffer_size_mb", 128))
+        chunk_mb = min(64, max(4, int(self.cfg.get("chunk_size_mb", 16))))
+        ahead_mb = min(128, max(8, int(self.cfg.get("read_ahead_mb", 64))))
+        buf_mb = min(32, max(4, int(self.cfg.get("buffer_size_mb", 16))))
         rc_port = _free_port()
 
         # Note: omitting --network-mode mounts as a Local Fixed Disk (DRIVE_FIXED),
@@ -193,13 +203,17 @@ class DriveMountManager:
             f"{letter}:",
             "--vfs-cache-mode", "full",
             "--vfs-write-back", "5s",
+            "--vfs-cache-poll-interval", "30s",
             f"--vfs-read-chunk-size={chunk_mb}M",
-            "--vfs-read-chunk-size-limit", "1G",
+            "--vfs-read-chunk-size-limit", "256M",
             f"--vfs-cache-max-size={cache_gb}G",
             "--vfs-cache-max-age", "720h",
             f"--buffer-size={buf_mb}M",
-            "--dir-cache-time", "3m",
+            "--dir-cache-time", "5m",
+            "--attr-timeout", "30s",
             f"--vfs-read-ahead={ahead_mb}M",
+            "--transfers", "4",
+            "--checkers", "4",
             f"--cache-dir={cache_dir}",
             "--volname", volname,
             "--rc",
@@ -207,27 +221,28 @@ class DriveMountManager:
             f"--rc-addr=127.0.0.1:{rc_port}",
             "--no-check-certificate",
             "--no-console",
+            f"--log-file={rclone_log}",
             "--log-level", "NOTICE",
         ]
 
         log.info("Launching mount for %s on %s:", name, letter)
         try:
+            # Never pipe stdout/stderr without draining; a full pipe buffer deadlocks WinFsp.
             proc = subprocess.Popen(
                 cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except Exception as exc:
             self._set_status(name, MountStatus.ERROR, str(exc))
             return False, str(exc)
 
-        for _ in range(20):
-            time.sleep(0.8)
+        for _ in range(25):
+            time.sleep(0.6)
             if proc.poll() is not None:
-                stderr = proc.stderr.read() if proc.stderr else ""
-                err = f"rclone exited: {stderr.strip()[:280]}"
+                err_tail = self._read_log_tail(rclone_log)
+                err = f"rclone exited: {err_tail[:260]}" if err_tail else "rclone exited unexpectedly."
                 self._set_status(name, MountStatus.ERROR, err)
                 return False, err
             if os.path.isdir(f"{letter}:\\"):
@@ -238,6 +253,7 @@ class DriveMountManager:
                         provider=provider,
                         proc=proc,
                         rc_port=rc_port,
+                        log_path=rclone_log,
                         started_at=time.time(),
                     )
                 self._set_status(name, MountStatus.MOUNTED)
@@ -250,6 +266,15 @@ class DriveMountManager:
         err = "Mount timed out waiting for drive letter."
         self._set_status(name, MountStatus.ERROR, err)
         return False, err
+
+    @staticmethod
+    def _read_log_tail(log_path: str, max_chars: int = 240) -> str:
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
+                data = f.read()
+            return data.strip()[-max_chars:]
+        except OSError:
+            return ""
 
     def unmount_drive(self, name: str) -> tuple[bool, str]:
         with self._lock:
@@ -332,15 +357,10 @@ class DriveMountManager:
 
             for name, m in items:
                 if m.proc.poll() is not None:
-                    stderr = ""
-                    if m.proc.stderr:
-                        try:
-                            stderr = m.proc.stderr.read()[:200]
-                        except Exception:
-                            pass
+                    err_tail = self._read_log_tail(m.log_path, 200)
                     with self._lock:
                         self._mounts.pop(name, None)
-                    self._set_status(name, MountStatus.ERROR, f"Mount stopped: {stderr}")
+                    self._set_status(name, MountStatus.ERROR, f"Mount stopped: {err_tail}")
                 elif not os.path.isdir(f"{m.drive_letter}:\\"):
                     self._set_status(name, MountStatus.ERROR, f"Drive {m.drive_letter}: disconnected")
             self._stop_health.wait(4)
