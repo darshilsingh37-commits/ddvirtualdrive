@@ -87,7 +87,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "cache_size_gb": 50,
     "chunk_size_mb": 16,
     "read_ahead_mb": 64,
-    "buffer_size_mb": 16,
+    "buffer_size_mb": 8,
     "active_remote": "",
     "drives": {},
     "terabox_accounts": {},

@@ -84,12 +84,14 @@ class DriveMountManager:
 
     def get_status(self, name: str) -> str:
         with self._lock:
-            drives = self.cfg.get_drives()
-            letter = drives.get(name, {}).get("drive_letter", "")
             m = self._mounts.get(name)
-            if m and m.proc.poll() is None and letter and os.path.isdir(f"{letter}:\\"):
-                return MountStatus.MOUNTED
+            if m and m.proc.poll() is None:
+                return self._statuses.get(name, MountStatus.MOUNTED)
             return self._statuses.get(name, MountStatus.UNMOUNTED)
+
+    def get_active_pids(self) -> list[int]:
+        with self._lock:
+            return [m.proc.pid for m in self._mounts.values() if m.proc.poll() is None]
 
     def get_error(self, name: str) -> str:
         with self._lock:
@@ -190,7 +192,7 @@ class DriveMountManager:
         cache_gb = int(self.cfg.get("cache_size_gb", 50))
         chunk_mb = min(64, max(4, int(self.cfg.get("chunk_size_mb", 16))))
         ahead_mb = min(128, max(8, int(self.cfg.get("read_ahead_mb", 64))))
-        buf_mb = min(32, max(4, int(self.cfg.get("buffer_size_mb", 16))))
+        buf_mb = min(16, max(4, int(self.cfg.get("buffer_size_mb", 8))))
         rc_port = _free_port()
 
         # Note: omitting --network-mode mounts as a Local Fixed Disk (DRIVE_FIXED),
@@ -202,22 +204,24 @@ class DriveMountManager:
             f"{name}:",
             f"{letter}:",
             "--vfs-cache-mode", "full",
-            "--vfs-write-back", "5s",
+            "--vfs-write-back", "3s",
             "--vfs-cache-poll-interval", "30s",
+            "--vfs-cache-min-free-space", "2G",
+            "--vfs-fast-fingerprint",
+            "--no-checksum",
+            "--vfs-handle-caching", "10s",
+            "--vfs-links",
+            "--vfs-read-chunk-streams", "4",
             f"--vfs-read-chunk-size={chunk_mb}M",
             "--vfs-read-chunk-size-limit", "256M",
             f"--vfs-cache-max-size={cache_gb}G",
             "--vfs-cache-max-age", "720h",
             f"--buffer-size={buf_mb}M",
-            "--dir-cache-time", "5m",
-            "--attr-timeout", "30s",
+            "--dir-cache-time", "10m",
+            "--attr-timeout", "60s",
             f"--vfs-read-ahead={ahead_mb}M",
-            "--transfers", "4",
-            "--checkers", "4",
-            "--low-level-retries", "3",
-            "--retries", "2",
-            "--contimeout", "10s",
-            "--timeout", "30s",
+            "--transfers", "8",
+            "--checkers", "8",
             f"--cache-dir={cache_dir}",
             "--volname", volname,
             "--file-perms", "0777",
@@ -231,6 +235,8 @@ class DriveMountManager:
             f"--log-file={rclone_log}",
             "--log-level", "NOTICE",
         ]
+        if provider in ("terabox", "webdav"):
+            cmd.append("--no-modtime")
 
         log.info("Launching mount for %s on %s:", name, letter)
         try:
@@ -370,4 +376,7 @@ class DriveMountManager:
                     self._set_status(name, MountStatus.ERROR, f"Mount stopped: {err_tail}")
                 elif not os.path.isdir(f"{m.drive_letter}:\\"):
                     self._set_status(name, MountStatus.ERROR, f"Drive {m.drive_letter}: disconnected")
-            self._stop_health.wait(4)
+                else:
+                    if self._statuses.get(name) != MountStatus.MOUNTED:
+                        self._set_status(name, MountStatus.MOUNTED)
+            self._stop_health.wait(2.5)

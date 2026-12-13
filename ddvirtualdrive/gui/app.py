@@ -26,9 +26,9 @@ class DDVirtualDriveApp(ctk.CTk):
     def __init__(self, minimized: bool = False, automount: bool = False) -> None:
         super().__init__()
 
-        self.title(f"{__app_name__} v{__version__} — Persistent Cloud Virtual Drive")
-        self.geometry("1080x700")
-        self.minsize(940, 600)
+        self.title(f"{__app_name__} v{__version__} — Cloud Virtual Drive")
+        self.geometry("1100x710")
+        self.minsize(960, 620)
         ctk.set_appearance_mode("dark")
 
         self.cfg = Config()
@@ -38,24 +38,24 @@ class DDVirtualDriveApp(ctk.CTk):
         self.monitor = PerformanceMonitor(self.cfg, self.mount_mgr)
         self.monitor.start()
 
-        # Set window icon if available
         try:
             ico_path = theme.ensure_ico_file(self.cfg.appdata_dir() / "ddvirtualdrive.ico")
             self.iconbitmap(str(ico_path))
         except Exception:
             pass
 
-        # Keep startup command pointing to current EXE path if persistence is enabled
         if self.cfg.get("auto_start", True):
             set_startup_enabled(True)
 
         self._tray_icon: pystray.Icon | None = None
         self._quitting = False
+        self._active_tab = ""
 
         self._build_layout()
         self._select_tab("dashboard")
         self._start_tray()
         self._start_ipc_listener()
+        self.mount_mgr.on_status_change(lambda _n, _s: self.after(0, self._update_sidebar_pill))
 
         self.protocol("WM_DELETE_WINDOW", self._on_window_close)
 
@@ -63,24 +63,24 @@ class DDVirtualDriveApp(ctk.CTk):
             threading.Thread(target=self.mount_mgr.mount_all_auto, daemon=True).start()
 
         if minimized:
-            self.after(150, self.withdraw)
+            self.after(120, self.withdraw)
 
     def _build_layout(self) -> None:
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
         # Left Navigation Sidebar
-        self.sidebar = ctk.CTkFrame(self, width=225, corner_radius=0, fg_color=theme.BG_SIDEBAR)
+        self.sidebar = ctk.CTkFrame(self, width=232, corner_radius=0, fg_color=theme.BG_SIDEBAR)
         self.sidebar.grid(row=0, column=0, sticky="nsew")
         self.sidebar.grid_propagate(False)
 
         brand = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        brand.pack(fill="x", padx=20, pady=(24, 24))
+        brand.pack(fill="x", padx=20, pady=(24, 22))
 
         ctk.CTkLabel(
             brand,
             text="DDVirtualDrive",
-            font=(theme.FONT_MAIN, 20, "bold"),
+            font=(theme.FONT_MAIN, 21, "bold"),
             text_color=theme.ACCENT_CYAN,
         ).pack(anchor="w")
         ctk.CTkLabel(
@@ -98,11 +98,11 @@ class DDVirtualDriveApp(ctk.CTk):
         ]:
             btn = ctk.CTkButton(
                 self.sidebar,
-                text=label,
+                text=f"  {label}",
                 font=(theme.FONT_MAIN, 13, "bold"),
                 anchor="w",
                 height=42,
-                corner_radius=8,
+                corner_radius=10,
                 fg_color="transparent",
                 hover_color=theme.BG_HOVER,
                 text_color=theme.TEXT_MUTED,
@@ -111,8 +111,20 @@ class DDVirtualDriveApp(ctk.CTk):
             btn.pack(fill="x", padx=14, pady=4)
             self.nav_buttons[tab_id] = btn
 
+        # Sidebar bottom status + Quit
         bottom = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        bottom.pack(side="bottom", fill="x", padx=18, pady=18)
+        bottom.pack(side="bottom", fill="x", padx=16, pady=18)
+
+        self.sidebar_pill = ctk.CTkLabel(
+            bottom,
+            text="● 0 Drives Active",
+            font=(theme.FONT_MAIN, 11, "bold"),
+            text_color=theme.TEXT_MUTED,
+            fg_color=theme.BG_CARD,
+            corner_radius=8,
+            height=30,
+        )
+        self.sidebar_pill.pack(fill="x", pady=(0, 10))
 
         ctk.CTkButton(
             bottom,
@@ -123,20 +135,23 @@ class DDVirtualDriveApp(ctk.CTk):
             border_color=theme.BORDER_COLOR,
             text_color=theme.TEXT_MUTED,
             hover_color=theme.ACCENT_RED,
-            height=34,
+            height=36,
+            corner_radius=8,
             command=self.quit_app,
         ).pack(fill="x", pady=(0, 8))
 
         ctk.CTkLabel(
             bottom,
             text="Engine: WinFsp + VFS Full",
-            font=(theme.FONT_MAIN, 11),
+            font=(theme.FONT_MAIN, 10),
             text_color=theme.TEXT_MUTED,
         ).pack(anchor="w")
 
-        # Main Content Workspace
+        # Main Content Workspace (stacked grid cells for zero-flicker tkraise switching)
         self.main_container = ctk.CTkFrame(self, fg_color=theme.BG_PRIMARY, corner_radius=0)
         self.main_container.grid(row=0, column=1, sticky="nsew")
+        self.main_container.grid_rowconfigure(0, weight=1)
+        self.main_container.grid_columnconfigure(0, weight=1)
 
         self.dashboard_view = DashboardView(
             self.main_container,
@@ -162,18 +177,32 @@ class DDVirtualDriveApp(ctk.CTk):
             "cloud_setup": self.setup_view,
             "settings": self.settings_view,
         }
+        for view in self.views.values():
+            view.grid(row=0, column=0, sticky="nsew")
+
+    def _update_sidebar_pill(self) -> None:
+        count = len(self.mount_mgr.list_active_mounts())
+        if count > 0:
+            txt = f"● {count} Drive{'s' if count != 1 else ''} Mounted"
+            col = theme.ACCENT_GREEN
+        else:
+            txt = "● No Active Mounts"
+            col = theme.TEXT_MUTED
+        self.sidebar_pill.configure(text=txt, text_color=col)
 
     def _on_drives_changed(self) -> None:
         self.dashboard_view.refresh_drives_list()
+        self._update_sidebar_pill()
         if self.cfg.get("auto_start", True):
             set_startup_enabled(True)
 
     def _select_tab(self, tab_id: str) -> None:
-        for vid, view in self.views.items():
-            if vid == tab_id:
-                view.pack(fill="both", expand=True)
-            else:
-                view.pack_forget()
+        if self._active_tab == tab_id:
+            return
+        self._active_tab = tab_id
+        self.views[tab_id].tkraise()
+        if tab_id == "cloud_setup":
+            self.setup_view.refresh_available_letters()
 
         for bid, btn in self.nav_buttons.items():
             if bid == tab_id:

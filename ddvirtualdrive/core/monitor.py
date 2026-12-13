@@ -1,4 +1,4 @@
-"""Performance monitor — tracks cloud transfer speed, disk throughput, cache size, and uptime."""
+"""Performance monitor — tracks per-mount virtual drive I/O, cloud sync throughput, and SSD cache usage."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class StatsSnapshot:
 
 
 class PerformanceMonitor:
-    """Samples live mount & local VFS cache statistics every second."""
+    """Samples live mount process I/O & local VFS cache statistics in the background."""
 
     def __init__(self, config: Config, mount_mgr: DriveMountManager) -> None:
         self.cfg = config
@@ -39,8 +39,7 @@ class PerformanceMonitor:
         self._running = False
         self._start_time = time.time()
         self._last_sample_time = self._start_time
-        self._last_io_read = 0
-        self._last_io_write = 0
+        self._proc_io_prev: dict[int, tuple[int, int]] = {}
         self._total_read = 0
         self._total_write = 0
         self.current_stats = StatsSnapshot()
@@ -79,16 +78,31 @@ class PerformanceMonitor:
             pass
         return total
 
-    def _loop(self) -> None:
-        try:
-            io = psutil.disk_io_counters()
-            if io:
-                self._last_io_read = io.read_bytes
-                self._last_io_write = io.write_bytes
-        except Exception:
-            pass
+    def _sample_mount_io(self) -> tuple[int, int]:
+        """Measure actual bytes read/written by active rclone mount processes."""
+        pids = self.mount_mgr.get_active_pids()
+        alive_set = set(pids)
+        for stale in [p for p in self._proc_io_prev if p not in alive_set]:
+            self._proc_io_prev.pop(stale, None)
 
-        cache_tick = 0
+        delta_r = 0
+        delta_w = 0
+        for pid in pids:
+            try:
+                io = psutil.Process(pid).io_counters()
+                cur_r = int(io.read_bytes)
+                cur_w = int(io.write_bytes)
+                prev = self._proc_io_prev.get(pid)
+                if prev is not None:
+                    delta_r += max(0, cur_r - prev[0])
+                    delta_w += max(0, cur_w - prev[1])
+                self._proc_io_prev[pid] = (cur_r, cur_w)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                self._proc_io_prev.pop(pid, None)
+        return delta_r, delta_w
+
+    def _loop(self) -> None:
+        cache_tick = 14
         cached_bytes = self._get_cache_size()
 
         while not self._stop_event.is_set():
@@ -96,27 +110,29 @@ class PerformanceMonitor:
             if self._stop_event.is_set():
                 break
 
+            now = time.time()
+            elapsed = max(0.2, now - self._last_sample_time)
+            self._last_sample_time = now
+
             if not self.mount_mgr.is_any_mounted():
+                self._proc_io_prev.clear()
+                with self._lock:
+                    cache_max = int(self.cfg.get("cache_size_gb", 50)) * (1024**3)
+                    pct = (cached_bytes / cache_max * 100.0) if cache_max > 0 else 0.0
+                    self.current_stats = StatsSnapshot(
+                        timestamp=now,
+                        cache_used_bytes=cached_bytes,
+                        cache_max_bytes=cache_max,
+                        cache_used_percent=round(min(100.0, pct), 1),
+                        uptime_seconds=int(now - self._start_time),
+                    )
                 continue
 
-            now = time.time()
-            elapsed = max(0.1, now - self._last_sample_time)
-
-            read_mbps = 0.0
-            write_mbps = 0.0
-            try:
-                io = psutil.disk_io_counters()
-                if io:
-                    dr = max(0, io.read_bytes - self._last_io_read)
-                    dw = max(0, io.write_bytes - self._last_io_write)
-                    self._last_io_read = io.read_bytes
-                    self._last_io_write = io.write_bytes
-                    self._total_read += dr
-                    self._total_write += dw
-                    read_mbps = (dr / elapsed) / (1024 * 1024)
-                    write_mbps = (dw / elapsed) / (1024 * 1024)
-            except Exception:
-                pass
+            dr, dw = self._sample_mount_io()
+            self._total_read += dr
+            self._total_write += dw
+            read_mbps = (dr / elapsed) / (1024 * 1024)
+            write_mbps = (dw / elapsed) / (1024 * 1024)
 
             rc = self.mount_mgr.get_rc_stats()
             cloud_mbps = rc["speed_bps"] / (1024 * 1024)
@@ -144,4 +160,3 @@ class PerformanceMonitor:
             )
             with self._lock:
                 self.current_stats = snap
-            self._last_sample_time = now

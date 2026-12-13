@@ -175,6 +175,15 @@ class CloudSetupView(ctk.CTkFrame):
         self.drives_scroll = ctk.CTkScrollableFrame(list_card, fg_color="transparent")
         self.drives_scroll.pack(fill="both", expand=True, padx=10, pady=(0, 12))
 
+    def refresh_available_letters(self) -> None:
+        avail = self.cfg.get_available_drive_letters()
+        values = [f"{l}:" for l in avail] or ["Z:"]
+        self.opt_letter.configure(values=values)
+        current = self.opt_letter.get()
+        if current not in values:
+            default_letter = "Z:" if "Z:" in values else values[-1]
+            self.opt_letter.set(default_letter)
+
     def _on_provider_change(self, choice: str) -> None:
         for key, (name, _, _) in PROVIDERS.items():
             if name in choice:

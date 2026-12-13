@@ -5,22 +5,23 @@ from __future__ import annotations
 from pathlib import Path
 from PIL import Image, ImageDraw
 
-BG_PRIMARY = "#0b0d14"
-BG_SIDEBAR = "#111420"
-BG_CARD = "#161a29"
-BG_INPUT = "#1d2236"
-BG_HOVER = "#262c45"
+BG_PRIMARY = "#090b12"
+BG_SIDEBAR = "#0f121c"
+BG_CARD = "#151927"
+BG_INPUT = "#1b2033"
+BG_HOVER = "#242a42"
 
 ACCENT_PURPLE = "#7c5cfc"
+ACCENT_PURPLE_HOVER = "#6848eb"
 ACCENT_CYAN = "#00e5ff"
 ACCENT_GREEN = "#10b981"
 ACCENT_YELLOW = "#f59e0b"
 ACCENT_RED = "#ef4444"
 
-TEXT_TITLE = "#ffffff"
+TEXT_TITLE = "#f8fafc"
 TEXT_BODY = "#e2e8f0"
 TEXT_MUTED = "#94a3b8"
-BORDER_COLOR = "#2a314b"
+BORDER_COLOR = "#252c44"
 
 FONT_MAIN = "Segoe UI"
 
@@ -30,17 +31,15 @@ def create_tray_image(active: bool = False, size: int = 64) -> Image.Image:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # Outer rounded badge
     pad = 2
     draw.rounded_rectangle(
         [pad, pad, size - pad, size - pad],
         radius=size // 4,
-        fill=(22, 26, 41, 255),
+        fill=(21, 25, 39, 255),
         outline=(124, 92, 252, 255),
         width=max(2, size // 16),
     )
 
-    # Drive / cloud glyph bars
     cx, cy = size // 2, size // 2
     w = int(size * 0.54)
     h = int(size * 0.24)
@@ -50,7 +49,6 @@ def create_tray_image(active: bool = False, size: int = 64) -> Image.Image:
         radius=max(3, size // 12),
         fill=(0, 229, 255, 255),
     )
-    # Top cloud dome
     dome_r = int(size * 0.16)
     draw.ellipse(
         [cx - dome_r - 4, y0 - dome_r + 2, cx + dome_r - 4, y0 + dome_r + 2],
@@ -61,7 +59,6 @@ def create_tray_image(active: bool = False, size: int = 64) -> Image.Image:
         fill=(0, 229, 255, 255),
     )
 
-    # Status LED dot
     dot_color = (16, 185, 129, 255) if active else (148, 163, 184, 255)
     dr = max(4, size // 10)
     draw.ellipse([size - dr * 2 - 4, 4, size - 4, 4 + dr * 2], fill=dot_color)

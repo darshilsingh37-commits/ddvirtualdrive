@@ -188,6 +188,19 @@ class DDVirtualDriveTests(unittest.TestCase):
         self.assertEqual(c.uk, "123456")
         self.assertEqual(normalize_path("\\Games\\My App\\"), "/Games/My App")
 
+    def test_terabox_inplace_cache(self) -> None:
+        c = TeraBoxClient("dummy")
+        now = int(time.time())
+        c._dir_cache["/docs"] = (
+            float(now),
+            {"a.txt": TeraFile(1, "/docs/a.txt", "a.txt", 10, False, now, now)},
+        )
+        c._cache_upsert(TeraFile(2, "/docs/b.txt", "b.txt", 20, False, now, now))
+        self.assertIn("b.txt", c._dir_cache["/docs"][1])
+        c._cache_remove("/docs/a.txt")
+        self.assertNotIn("a.txt", c._dir_cache["/docs"][1])
+        self.assertIn("b.txt", c._dir_cache["/docs"][1])
+
     def test_webdav_and_real_winfsp_rclone_mount(self) -> None:
         srv = TeraBoxWebDAVServer()
         fake = InMemoryTeraBoxClient()

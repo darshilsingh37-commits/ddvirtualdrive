@@ -124,8 +124,8 @@ class SettingsView(ctk.CTkFrame):
         self.preset_var = ctk.StringVar(value=self.cfg.get("preset", "balanced"))
         for mode, title in [
             ("performance", "ULTRA (32 MB Chunks, 128 MB Read-Ahead) — Best for large apps & games"),
-            ("balanced", "BALANCED (16 MB Chunks, 64 MB Read-Ahead) — Recommended"),
-            ("saver", "LOW DISK (8 MB Chunks, 32 MB Read-Ahead) — Minimal RAM/disk usage"),
+            ("balanced", "BALANCED (16 MB Chunks, 64 MB Read-Ahead, 8 MB Buffer) — Recommended"),
+            ("saver", "ECO (8 MB Chunks, 32 MB Read-Ahead) — Minimal RAM/disk usage"),
         ]:
             ctk.CTkRadioButton(
                 c3,
@@ -217,7 +217,7 @@ class SettingsView(ctk.CTkFrame):
         if preset == "performance":
             self.cfg.set("chunk_size_mb", 32)
             self.cfg.set("read_ahead_mb", 128)
-            self.cfg.set("buffer_size_mb", 32)
+            self.cfg.set("buffer_size_mb", 16)
         elif preset == "saver":
             self.cfg.set("chunk_size_mb", 8)
             self.cfg.set("read_ahead_mb", 32)
@@ -225,7 +225,7 @@ class SettingsView(ctk.CTkFrame):
         else:
             self.cfg.set("chunk_size_mb", 16)
             self.cfg.set("read_ahead_mb", 64)
-            self.cfg.set("buffer_size_mb", 16)
+            self.cfg.set("buffer_size_mb", 8)
         self.cfg.save()
 
         if ok_st:

@@ -1,4 +1,4 @@
-"""Dashboard view — multi-drive mount controls, TeraBox quota, and live telemetry."""
+"""Dashboard view — smooth zero-jank drive controls, TeraBox quota, and live telemetry."""
 
 from __future__ import annotations
 
@@ -40,12 +40,16 @@ class DashboardView(ctk.CTkFrame):
         self.mount_mgr = mount_mgr
         self.monitor = monitor
         self.on_go_setup = on_go_setup
+
         self._quota_cache: dict[str, dict[str, int]] = {}
         self._drive_widgets: dict[str, dict] = {}
         self._rendered_keys: tuple[str, ...] = ()
         self._cached_winfsp_ok: bool | None = None
         self._cached_rclone_ver: str = ""
         self._env_tick: int = 0
+        self._last_env_text: str = ""
+        self._last_metrics: tuple = ()
+        self._last_drive_states: dict[str, tuple] = {}
 
         self._build_ui()
         self.refresh_drives_list()
@@ -60,34 +64,32 @@ class DashboardView(ctk.CTkFrame):
             border_width=1,
             border_color=theme.BORDER_COLOR,
         )
-        hero.pack(fill="x", padx=24, pady=(20, 12))
+        hero.pack(fill="x", padx=24, pady=(20, 14))
 
         hero_left = ctk.CTkFrame(hero, fg_color="transparent")
         hero_left.pack(side="left", padx=20, pady=18, fill="x", expand=True)
 
         self.env_badge = ctk.CTkLabel(
             hero_left,
-            text="● Checking WinFsp & rclone…",
+            text="● Initializing engine…",
             font=(theme.FONT_MAIN, 12, "bold"),
             text_color=theme.ACCENT_CYAN,
         )
         self.env_badge.pack(anchor="w")
 
-        self.hero_title = ctk.CTkLabel(
+        ctk.CTkLabel(
             hero_left,
-            text="DDVirtualDrive Control Center",
+            text="Virtual Drive Control Center",
             font=(theme.FONT_MAIN, 21, "bold"),
             text_color=theme.TEXT_TITLE,
-        )
-        self.hero_title.pack(anchor="w", pady=(2, 4))
+        ).pack(anchor="w", pady=(3, 4))
 
-        self.hero_sub = ctk.CTkLabel(
+        ctk.CTkLabel(
             hero_left,
-            text="Mount TeraBox & cloud drives as persistent local Windows disks capable of running apps.",
+            text="Persistent local Windows drives backed by high-speed SSD VFS caching.",
             font=(theme.FONT_MAIN, 12),
             text_color=theme.TEXT_MUTED,
-        )
-        self.hero_sub.pack(anchor="w")
+        ).pack(anchor="w")
 
         hero_btns = ctk.CTkFrame(hero, fg_color="transparent")
         hero_btns.pack(side="right", padx=20, pady=18)
@@ -96,8 +98,9 @@ class DashboardView(ctk.CTkFrame):
             hero_btns,
             text="Install WinFsp",
             font=(theme.FONT_MAIN, 12, "bold"),
-            width=130,
+            width=128,
             height=38,
+            corner_radius=10,
             fg_color=theme.ACCENT_YELLOW,
             text_color="#111111",
             hover_color="#d97706",
@@ -108,11 +111,11 @@ class DashboardView(ctk.CTkFrame):
             hero_btns,
             text="Mount All",
             font=(theme.FONT_MAIN, 13, "bold"),
-            width=125,
+            width=120,
             height=40,
             corner_radius=10,
             fg_color=theme.ACCENT_PURPLE,
-            hover_color="#6344e2",
+            hover_color=theme.ACCENT_PURPLE_HOVER,
             command=self._mount_all,
         )
         self.btn_mount_all.pack(side="left", padx=(0, 8))
@@ -121,7 +124,7 @@ class DashboardView(ctk.CTkFrame):
             hero_btns,
             text="Unmount All",
             font=(theme.FONT_MAIN, 13, "bold"),
-            width=125,
+            width=120,
             height=40,
             corner_radius=10,
             fg_color=theme.BG_INPUT,
@@ -130,22 +133,23 @@ class DashboardView(ctk.CTkFrame):
         )
         self.btn_unmount_all.pack(side="left")
 
-        # Configured Virtual Drives List
+        # Configured Virtual Drives Header
         drives_header = ctk.CTkFrame(self, fg_color="transparent")
-        drives_header.pack(fill="x", padx=24, pady=(4, 6))
+        drives_header.pack(fill="x", padx=24, pady=(2, 8))
 
         ctk.CTkLabel(
             drives_header,
-            text="Your Virtual Drives",
+            text="Configured Virtual Drives",
             font=(theme.FONT_MAIN, 15, "bold"),
             text_color=theme.TEXT_TITLE,
         ).pack(side="left")
 
         ctk.CTkButton(
             drives_header,
-            text="+ Add TeraBox / Cloud Drive",
+            text="+ Add Cloud Drive",
             font=(theme.FONT_MAIN, 12, "bold"),
-            height=30,
+            height=32,
+            corner_radius=8,
             fg_color=theme.BG_INPUT,
             hover_color=theme.ACCENT_PURPLE,
             command=lambda: self.on_go_setup() if self.on_go_setup else None,
@@ -157,27 +161,35 @@ class DashboardView(ctk.CTkFrame):
             corner_radius=14,
             border_width=1,
             border_color=theme.BORDER_COLOR,
-            height=220,
+            height=230,
         )
-        self.drives_scroll.pack(fill="both", expand=True, padx=24, pady=(0, 12))
+        self.drives_scroll.pack(fill="both", expand=True, padx=24, pady=(0, 14))
 
         # Live Telemetry Metrics Row
         metrics_row = ctk.CTkFrame(self, fg_color="transparent")
-        metrics_row.pack(fill="x", padx=24, pady=(0, 16))
+        metrics_row.pack(fill="x", padx=24, pady=(0, 18))
 
-        self.read_card = self._metric_card(metrics_row, "DISK READ", "0.0 MB/s", "Local / app reads", theme.ACCENT_CYAN)
+        self.read_card = self._metric_card(metrics_row, "VIRTUAL READ", "0.0 MB/s", "App & Explorer reads", theme.ACCENT_CYAN)
         self.read_card.pack(side="left", fill="both", expand=True, padx=(0, 6))
 
-        self.write_card = self._metric_card(metrics_row, "DISK WRITE", "0.0 MB/s", "Saves & installs", theme.ACCENT_PURPLE)
+        self.write_card = self._metric_card(metrics_row, "VIRTUAL WRITE", "0.0 MB/s", "Saves & installs", theme.ACCENT_PURPLE)
         self.write_card.pack(side="left", fill="both", expand=True, padx=6)
 
         self.cloud_card = self._metric_card(metrics_row, "CLOUD SYNC", "0.0 MB/s", "0 active transfers", theme.ACCENT_YELLOW)
         self.cloud_card.pack(side="left", fill="both", expand=True, padx=6)
 
-        self.cache_card = self._metric_card(metrics_row, "SSD CACHE", "0.0 GB", "VFS local buffer", theme.ACCENT_GREEN)
+        self.cache_card = self._metric_card(metrics_row, "SSD CACHE", "0.00 GB", "Limit: 50 GB (0%)", theme.ACCENT_GREEN, with_bar=True)
         self.cache_card.pack(side="left", fill="both", expand=True, padx=(6, 0))
 
-    def _metric_card(self, parent, title: str, val: str, sub: str, color: str) -> ctk.CTkFrame:
+    def _metric_card(
+        self,
+        parent,
+        title: str,
+        val: str,
+        sub: str,
+        color: str,
+        with_bar: bool = False,
+    ) -> ctk.CTkFrame:
         card = ctk.CTkFrame(
             parent,
             fg_color=theme.BG_CARD,
@@ -189,7 +201,12 @@ class DashboardView(ctk.CTkFrame):
         val_lbl = ctk.CTkLabel(card, text=val, font=(theme.FONT_MAIN, 21, "bold"), text_color=color)
         val_lbl.pack(anchor="w", padx=14, pady=(0, 2))
         sub_lbl = ctk.CTkLabel(card, text=sub, font=(theme.FONT_MAIN, 11), text_color=theme.TEXT_MUTED)
-        sub_lbl.pack(anchor="w", padx=14, pady=(0, 12))
+        sub_lbl.pack(anchor="w", padx=14, pady=(0, 6 if with_bar else 12))
+        if with_bar:
+            bar = ctk.CTkProgressBar(card, fg_color=theme.BG_INPUT, progress_color=color, height=5)
+            bar.set(0.0)
+            bar.pack(fill="x", padx=14, pady=(0, 10))
+            card.bar = bar
         card.val_lbl = val_lbl
         card.sub_lbl = sub_lbl
         return card
@@ -201,6 +218,7 @@ class DashboardView(ctk.CTkFrame):
             return
         self._rendered_keys = keys
         self._drive_widgets.clear()
+        self._last_drive_states.clear()
 
         for w in self.drives_scroll.winfo_children():
             w.destroy()
@@ -216,16 +234,17 @@ class DashboardView(ctk.CTkFrame):
             ).pack()
             ctk.CTkLabel(
                 empty,
-                text="Click '+ Add TeraBox / Cloud Drive' to connect your TeraBox, Google Drive, or OneDrive account.",
+                text="Click '+ Add Cloud Drive' to connect TeraBox, Google Drive, OneDrive, MEGA, or WebDAV.",
                 font=(theme.FONT_MAIN, 12),
                 text_color=theme.TEXT_MUTED,
-            ).pack(pady=(4, 12))
+            ).pack(pady=(4, 14))
             ctk.CTkButton(
                 empty,
-                text="Connect TeraBox Now",
+                text="Connect Cloud Account",
                 fg_color=theme.ACCENT_PURPLE,
-                hover_color="#6344e2",
+                hover_color=theme.ACCENT_PURPLE_HOVER,
                 height=36,
+                corner_radius=8,
                 command=lambda: self.on_go_setup() if self.on_go_setup else None,
             ).pack()
             return
@@ -238,24 +257,26 @@ class DashboardView(ctk.CTkFrame):
             row = ctk.CTkFrame(
                 self.drives_scroll,
                 fg_color=theme.BG_INPUT,
-                corner_radius=10,
+                corner_radius=12,
                 border_width=1,
                 border_color=theme.BORDER_COLOR,
             )
             row.pack(fill="x", padx=8, pady=6)
 
             left = ctk.CTkFrame(row, fg_color="transparent")
-            left.pack(side="left", fill="x", expand=True, padx=14, pady=12)
+            left.pack(side="left", fill="x", expand=True, padx=16, pady=12)
 
             title_line = ctk.CTkFrame(left, fg_color="transparent")
             title_line.pack(anchor="w")
 
             ctk.CTkLabel(
                 title_line,
-                text=f"[{badge}]",
-                font=(theme.FONT_MAIN, 12, "bold"),
-                text_color=theme.ACCENT_CYAN,
-            ).pack(side="left", padx=(0, 8))
+                text=f" {badge} ",
+                font=(theme.FONT_MAIN, 11, "bold"),
+                text_color=theme.BG_PRIMARY,
+                fg_color=theme.ACCENT_CYAN,
+                corner_radius=6,
+            ).pack(side="left", padx=(0, 10))
 
             ctk.CTkLabel(
                 title_line,
@@ -266,7 +287,7 @@ class DashboardView(ctk.CTkFrame):
 
             status_lbl = ctk.CTkLabel(
                 title_line,
-                text="● UNMOUNTED",
+                text="● OFFLINE",
                 font=(theme.FONT_MAIN, 12, "bold"),
                 text_color=theme.TEXT_MUTED,
             )
@@ -274,20 +295,21 @@ class DashboardView(ctk.CTkFrame):
 
             meta_lbl = ctk.CTkLabel(
                 left,
-                text=f"{disp_name}  •  Auto-mount on boot: {'Yes' if info.get('auto_mount', True) else 'No'}",
+                text=f"{disp_name}  •  Boot auto-mount: {'ON' if info.get('auto_mount', True) else 'OFF'}",
                 font=(theme.FONT_MAIN, 11),
                 text_color=theme.TEXT_MUTED,
             )
-            meta_lbl.pack(anchor="w", pady=(3, 0))
+            meta_lbl.pack(anchor="w", pady=(4, 0))
 
             btns = ctk.CTkFrame(row, fg_color="transparent")
             btns.pack(side="right", padx=14, pady=12)
 
             open_btn = ctk.CTkButton(
                 btns,
-                text="Open Drive",
-                width=92,
+                text="Open",
+                width=76,
                 height=32,
+                corner_radius=8,
                 fg_color=theme.BG_HOVER,
                 hover_color=theme.ACCENT_CYAN,
                 text_color=theme.TEXT_TITLE,
@@ -300,6 +322,7 @@ class DashboardView(ctk.CTkFrame):
                 text="Sync",
                 width=64,
                 height=32,
+                corner_radius=8,
                 fg_color=theme.BG_HOVER,
                 hover_color=theme.ACCENT_PURPLE,
                 command=lambda n=name: threading.Thread(
@@ -311,10 +334,11 @@ class DashboardView(ctk.CTkFrame):
             toggle_btn = ctk.CTkButton(
                 btns,
                 text="Mount",
-                width=92,
+                width=94,
                 height=32,
+                corner_radius=8,
                 fg_color=theme.ACCENT_PURPLE,
-                hover_color="#6344e2",
+                hover_color=theme.ACCENT_PURPLE_HOVER,
                 command=lambda n=name: self._toggle_mount(n),
             )
             toggle_btn.pack(side="left")
@@ -339,8 +363,7 @@ class DashboardView(ctk.CTkFrame):
         try:
             c = TeraBoxClient(acct["ndus"], acct.get("domain", "https://www.terabox.com"), acct.get("cookie_header", ""))
             c.init_session()
-            q = c.get_quota()
-            self._quota_cache[name] = q
+            self._quota_cache[name] = c.get_quota()
         except Exception:
             pass
 
@@ -367,16 +390,16 @@ class DashboardView(ctk.CTkFrame):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_winfsp_done(self, ok: bool, msg: str) -> None:
+        self._cached_winfsp_ok = is_winfsp_installed()
         self.btn_winfsp.configure(state="normal", text="Install WinFsp")
         if ok:
             self.btn_winfsp.pack_forget()
         self.env_badge.configure(text=f"● {msg}", text_color=theme.ACCENT_GREEN if ok else theme.ACCENT_RED)
 
     def _refresh_stats(self) -> None:
-        # Pause expensive UI updates while hidden in system tray
         try:
             if not self.winfo_viewable():
-                self.after(3000, self._refresh_stats)
+                self.after(2500, self._refresh_stats)
                 return
         except Exception:
             pass
@@ -390,14 +413,20 @@ class DashboardView(ctk.CTkFrame):
         winfsp_ok = bool(self._cached_winfsp_ok)
         rclone_ok = self.mount_mgr.rclone.is_installed
         if not winfsp_ok:
-            self.env_badge.configure(text="● WinFsp Driver Missing (Required for virtual drives)", text_color=theme.ACCENT_YELLOW)
+            env_txt = "● WinFsp Driver Missing (Required for virtual drives)"
+            env_col = theme.ACCENT_YELLOW
             if not self.btn_winfsp.winfo_ismapped():
                 self.btn_winfsp.pack(side="left", padx=(0, 8), before=self.btn_mount_all)
         else:
             if self.btn_winfsp.winfo_ismapped():
                 self.btn_winfsp.pack_forget()
             r_txt = f"rclone {self._cached_rclone_ver}" if rclone_ok else "rclone auto-ready"
-            self.env_badge.configure(text=f"● WinFsp Ready  •  {r_txt}", text_color=theme.ACCENT_GREEN)
+            env_txt = f"● WinFsp Ready  •  {r_txt}"
+            env_col = theme.ACCENT_GREEN
+
+        if env_txt != self._last_env_text:
+            self._last_env_text = env_txt
+            self.env_badge.configure(text=env_txt, text_color=env_col)
 
         self.refresh_drives_list()
 
@@ -406,10 +435,14 @@ class DashboardView(ctk.CTkFrame):
             st = self.mount_mgr.get_status(name)
             err = self.mount_mgr.get_error(name)
             info = drives.get(name, w["info"])
-            auto_str = "Auto-mount ON" if info.get("auto_mount", True) else "Manual mount"
-
+            auto_str = "Boot auto-mount ON" if info.get("auto_mount", True) else "Manual mount"
             q = self._quota_cache.get(name)
             quota_str = f"  •  Storage: {_fmt_bytes(q['used'])} / {_fmt_bytes(q['total'])}" if q else ""
+
+            state_sig = (st, err[:95] if err else "", auto_str, quota_str)
+            if self._last_drive_states.get(name) == state_sig:
+                continue
+            self._last_drive_states[name] = state_sig
 
             if st == MountStatus.MOUNTED:
                 w["status_lbl"].configure(text="● MOUNTED", text_color=theme.ACCENT_GREEN)
@@ -422,23 +455,35 @@ class DashboardView(ctk.CTkFrame):
                 w["open_btn"].configure(state="disabled")
             elif st == MountStatus.ERROR:
                 w["status_lbl"].configure(text="● ERROR", text_color=theme.ACCENT_RED)
-                w["toggle_btn"].configure(text="Retry", fg_color=theme.ACCENT_PURPLE, hover_color="#6344e2", state="normal")
+                w["toggle_btn"].configure(text="Retry", fg_color=theme.ACCENT_PURPLE, hover_color=theme.ACCENT_PURPLE_HOVER, state="normal")
                 w["open_btn"].configure(state="disabled")
                 w["meta_lbl"].configure(text=f"Error: {err[:95]}" if err else "Mount failed")
             else:
                 w["status_lbl"].configure(text="● OFFLINE", text_color=theme.TEXT_MUTED)
-                w["toggle_btn"].configure(text="Mount", fg_color=theme.ACCENT_PURPLE, hover_color="#6344e2", state="normal")
+                w["toggle_btn"].configure(text="Mount", fg_color=theme.ACCENT_PURPLE, hover_color=theme.ACCENT_PURPLE_HOVER, state="normal")
                 w["open_btn"].configure(state="disabled")
                 w["meta_lbl"].configure(text=f"{w['disp_name']}  •  {auto_str}{quota_str}")
 
         stats = self.monitor.get_stats()
-        self.read_card.val_lbl.configure(text=f"{stats.read_speed_mbps:.1f} MB/s")
-        self.write_card.val_lbl.configure(text=f"{stats.write_speed_mbps:.1f} MB/s")
-        self.cloud_card.val_lbl.configure(text=f"{stats.cloud_speed_mbps:.1f} MB/s")
-        self.cloud_card.sub_lbl.configure(text=f"{stats.active_transfers} active cloud transfer(s)")
+        max_gb = int(self.cfg.get("cache_size_gb", 50))
         used_gb = stats.cache_used_bytes / (1024**3)
-        max_gb = self.cfg.get("cache_size_gb", 50)
-        self.cache_card.val_lbl.configure(text=f"{used_gb:.2f} GB")
-        self.cache_card.sub_lbl.configure(text=f"Limit: {max_gb} GB ({stats.cache_used_percent:.0f}% used)")
+        metric_sig = (
+            round(stats.read_speed_mbps, 1),
+            round(stats.write_speed_mbps, 1),
+            round(stats.cloud_speed_mbps, 1),
+            stats.active_transfers,
+            round(used_gb, 2),
+            max_gb,
+            int(stats.cache_used_percent),
+        )
+        if metric_sig != self._last_metrics:
+            self._last_metrics = metric_sig
+            self.read_card.val_lbl.configure(text=f"{metric_sig[0]:.1f} MB/s")
+            self.write_card.val_lbl.configure(text=f"{metric_sig[1]:.1f} MB/s")
+            self.cloud_card.val_lbl.configure(text=f"{metric_sig[2]:.1f} MB/s")
+            self.cloud_card.sub_lbl.configure(text=f"{metric_sig[3]} active cloud transfer(s)")
+            self.cache_card.val_lbl.configure(text=f"{metric_sig[4]:.2f} GB")
+            self.cache_card.sub_lbl.configure(text=f"Limit: {max_gb} GB ({metric_sig[6]}% used)")
+            self.cache_card.bar.set(min(1.0, stats.cache_used_percent / 100.0))
 
-        self.after(1500, self._refresh_stats)
+        self.after(1200, self._refresh_stats)

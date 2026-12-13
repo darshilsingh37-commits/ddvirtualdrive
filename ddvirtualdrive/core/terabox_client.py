@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator
 
 import requests
+from requests.adapters import HTTPAdapter
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +99,9 @@ class TeraBoxClient:
         sess = getattr(self._local, "session", None)
         if sess is None:
             sess = requests.Session()
+            adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
             sess.headers.update({"User-Agent": DEFAULT_UA})
             if self.cookie_header:
                 for part in self.cookie_header.split(";"):
@@ -292,6 +296,32 @@ class TeraBoxClient:
             parent = posixpath.dirname(norm) or "/"
             self._dir_cache.pop(norm, None)
             self._dir_cache.pop(parent, None)
+
+    def _cache_upsert(self, tf: TeraFile) -> None:
+        """Update parent directory cache in place so batch copies/mkdirs avoid extra /api/list calls."""
+        parent = posixpath.dirname(tf.path) or "/"
+        with self._lock:
+            cached = self._dir_cache.get(parent)
+            if cached is not None:
+                ts, entries = cached
+                entries[tf.name] = tf
+                self._dir_cache[parent] = (ts, entries)
+
+    def _cache_remove(self, path: str) -> None:
+        """Remove a deleted/moved path from cached directories in place."""
+        norm = normalize_path(path)
+        parent = posixpath.dirname(norm) or "/"
+        name = posixpath.basename(norm)
+        with self._lock:
+            self._dir_cache.pop(norm, None)
+            prefix = norm.rstrip("/") + "/"
+            for k in [k for k in self._dir_cache if k.startswith(prefix)]:
+                self._dir_cache.pop(k, None)
+            cached = self._dir_cache.get(parent)
+            if cached is not None:
+                ts, entries = cached
+                entries.pop(name, None)
+                self._dir_cache[parent] = (ts, entries)
 
     def list_dir(self, dir_path: str = "/", use_cache: bool = True) -> dict[str, TeraFile]:
         """List entries inside a directory; returns {filename: TeraFile}."""
@@ -590,9 +620,8 @@ class TeraBoxClient:
             timeout=60,
         )
 
-        self.invalidate_cache(norm)
         now = int(time.time())
-        return TeraFile(
+        tf = TeraFile(
             fs_id=int(created.get("fs_id", 0)),
             path=normalize_path(created.get("path", norm)),
             name=posixpath.basename(norm),
@@ -602,6 +631,8 @@ class TeraBoxClient:
             ctime=int(created.get("ctime", now)),
             md5=str(created.get("md5", "")),
         )
+        self._cache_upsert(tf)
+        return tf
 
     # ── Directory & File Management ─────────────────────────────────────
     def mkdir(self, remote_path: str) -> TeraFile:
@@ -616,9 +647,8 @@ class TeraBoxClient:
                 "block_list": "[]",
             },
         )
-        self.invalidate_cache(norm)
         now = int(time.time())
-        return TeraFile(
+        tf = TeraFile(
             fs_id=int(created.get("fs_id", 0)),
             path=norm,
             name=posixpath.basename(norm),
@@ -627,6 +657,8 @@ class TeraBoxClient:
             mtime=int(created.get("mtime", now)),
             ctime=int(created.get("ctime", now)),
         )
+        self._cache_upsert(tf)
+        return tf
 
     def _filemanager(self, opera: str, filelist: list[Any]) -> dict[str, Any]:
         res = self._api_request(
@@ -652,13 +684,25 @@ class TeraBoxClient:
     def delete(self, remote_path: str) -> None:
         norm = normalize_path(remote_path)
         self._filemanager("delete", [norm])
-        self.invalidate_cache(norm)
-        self.invalidate_cache(posixpath.dirname(norm) or "/")
+        self._cache_remove(norm)
 
     def rename(self, remote_path: str, new_name: str) -> None:
         norm = normalize_path(remote_path)
         self._filemanager("rename", [{"path": norm, "newname": new_name}])
-        self.invalidate_cache(norm)
+        parent = posixpath.dirname(norm) or "/"
+        old_name = posixpath.basename(norm)
+        new_path = normalize_path(posixpath.join(parent, new_name))
+        with self._lock:
+            cached = self._dir_cache.get(parent)
+            if cached is not None:
+                ts, entries = cached
+                old_tf = entries.pop(old_name, None)
+                if old_tf is not None:
+                    old_tf.name = new_name
+                    old_tf.path = new_path
+                    entries[new_name] = old_tf
+                self._dir_cache[parent] = (ts, entries)
+            self._dir_cache.pop(norm, None)
 
     def move(self, src_path: str, dest_path: str) -> None:
         src = normalize_path(src_path)
@@ -682,7 +726,7 @@ class TeraBoxClient:
                 }
             ],
         )
-        self.invalidate_cache(src)
+        self._cache_remove(src)
         self.invalidate_cache(dst)
 
     def copy(self, src_path: str, dest_path: str) -> None:
