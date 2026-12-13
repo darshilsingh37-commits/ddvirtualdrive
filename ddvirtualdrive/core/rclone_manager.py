@@ -194,7 +194,12 @@ class RcloneManager:
         except Exception as exc:
             return False, str(exc)
 
-    def add_oauth_remote(self, name: str, provider_key: str) -> tuple[bool, str]:
+    def add_oauth_remote(
+        self,
+        name: str,
+        provider_key: str,
+        extra_params: dict[str, str] | None = None,
+    ) -> tuple[bool, str]:
         """Create an OAuth remote (Google Drive, OneDrive, Dropbox) via browser flow."""
         if provider_key not in PROVIDERS:
             return False, f"Unknown provider: {provider_key}"
@@ -209,6 +214,9 @@ class RcloneManager:
         cmd = ["config", "create", name, rclone_type]
         if provider_key == "gdrive":
             cmd.append("scope=drive")
+        for k, v in (extra_params or {}).items():
+            if v:
+                cmd.append(f"{k}={v}")
         try:
             r = self._run(cmd, timeout=180)
             if r.returncode == 0:

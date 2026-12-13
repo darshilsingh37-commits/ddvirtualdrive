@@ -251,7 +251,19 @@ class CloudSetupView(ctk.CTkFrame):
             dom.pack(fill="x")
             self.dyn_entries["domain"] = dom
 
-        elif key in ("gdrive", "onedrive", "dropbox"):
+        elif key == "gdrive":
+            ctk.CTkLabel(
+                self.fields_frame,
+                text="Uses browser OAuth. Optional: paste your own Google Cloud OAuth Client ID & Secret below to avoid rclone's shared '403 rate_limit_exceeded' error.",
+                font=(theme.FONT_MAIN, 12),
+                text_color=theme.TEXT_MUTED,
+                wraplength=400,
+                justify="left",
+            ).pack(anchor="w", pady=(6, 6))
+            self._add_field("client_id", "Google Client ID (optional):")
+            self._add_field("client_secret", "Google Client Secret (optional):", secret=True)
+
+        elif key in ("onedrive", "dropbox"):
             ctk.CTkLabel(
                 self.fields_frame,
                 text="Clicking 'Connect & Mount Drive' will open your browser to sign in securely via official OAuth.",
@@ -389,7 +401,8 @@ class CloudSetupView(ctk.CTkFrame):
 
                 if prov in ("gdrive", "onedrive", "dropbox"):
                     self.after(0, lambda: self._set_feedback("Complete sign-in in the browser window that opens…", pending=True))
-                    ok, msg = self.rclone.add_oauth_remote(name, prov)
+                    extra = {k: v for k, v in vals.items() if v} if prov == "gdrive" else None
+                    ok, msg = self.rclone.add_oauth_remote(name, prov, extra_params=extra)
                     if not ok:
                         self.after(0, lambda: self._finish_connect(False, msg))
                         return
