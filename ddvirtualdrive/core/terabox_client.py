@@ -29,6 +29,7 @@ DEFAULT_UA = (
 CANDIDATE_DOMAINS = [
     "https://www.terabox.com",
     "https://www.1024terabox.com",
+    "https://dm.1024terabox.com",
     "https://www.1024tera.com",
     "https://dm.terabox.com",
 ]

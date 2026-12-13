@@ -70,9 +70,9 @@ def build() -> Path:
         "--collect-all", "customtkinter",
         "--collect-all", "wsgidav",
         "--collect-all", "cheroot",
+        "--collect-all", "websockets",
         "--hidden-import", "pystray._win32",
         "--hidden-import", "PIL._tkinter_finder",
-        "--hidden-import", "websockets",
         str(ROOT / "main.py"),
     ]
     print("Running PyInstaller...")
